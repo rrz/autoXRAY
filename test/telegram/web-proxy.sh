@@ -1,21 +1,80 @@
 # === Telegram Web Proxy (TeleMT Classic + tproxy-server) ===
-echo -e "${GRN}Версия: 115 ${NC}"
+echo -e "${GRN}Версия: 116 ${NC}"
 sleep 1
 echo -e "\n${GRN}=== Установка бэкенда TeleMT и Web Proxy шлюза ===${NC}"
-
-# Останавливаем старые службы, если были
-systemctl stop telemt tproxy-server 2>/dev/null || true
 
 # Генерируем 16-байтный (32 hex) секрет для Web Proxy
 SECRET=$(openssl rand -hex 16)
 
-# 1. Установка TeleMT (бэкенд на 127.0.0.1:9000 в Classic MTProto режиме)
+(
+set -eo pipefail
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TMP_SRC="$TMP_DIR/src"
+mkdir -p "$TMP_SRC" "$TMP_DIR/go"
+echo "Загрузка TeleMT..."
 ARCH_TYPE=$(uname -m)
 LIBC_TYPE=$(ldd --version 2>&1 | grep -iq musl && echo musl || echo gnu)
 
-wget -qO- "https://github.com/telemt/telemt/releases/latest/download/telemt-${ARCH_TYPE}-linux-${LIBC_TYPE}.tar.gz" | tar -xz -C /tmp
-mv /tmp/telemt /usr/local/bin/telemt
-chmod +x /usr/local/bin/telemt
+echo "Скачивание актуального релиза TeleMT..."
+curl -fsSL --retry 2 "https://github.com/telemt/telemt/releases/latest/download/telemt-${ARCH_TYPE}-linux-${LIBC_TYPE}.tar.gz" \
+    | tar -xz -C "$TMP_DIR" || { echo -e "${RED}❌ Ошибка скачивания TeleMT${NC}"; exit 1; }
+
+[ -f "$TMP_DIR/telemt" ] || { echo -e "${RED}❌ Бинарник TeleMT не найден в архиве${NC}"; exit 1; }
+
+echo "Сборка tproxy-server..."
+GO_ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+GO_BIN=""
+
+# Проверяем, есть ли уже подходящий системный Go (требуется >= 1.20)
+if command -v go &>/dev/null; then
+    SYS_GO_VER=$(go version 2>/dev/null | grep -oE 'go1\.[0-9]+' | cut -d. -f2 || true)
+    if [ -n "$SYS_GO_VER" ] && [ "$SYS_GO_VER" -ge 20 ] 2>/dev/null; then
+        GO_BIN=$(command -v go)
+        echo "Используется системный Go: $(go version)"
+    fi
+fi
+
+# Если системного нет или он старый — скачиваем Go 1.22.6 с зеркалом и валидацией хеша
+if [ -z "$GO_BIN" ]; then
+    echo "Загрузка Go 1.22.6..."
+    GO_TGZ="go1.22.6.linux-${GO_ARCH}.tar.gz"
+
+    case "$GO_ARCH" in
+        amd64) GO_SHA256="999805bed7d9039ec3da1a53bfbcafc13e367da52aa823cb60b68ba22d44c616" ;;
+        arm64) GO_SHA256="c15fa895341b8eaf7f219fada25c36a610eb042985dc1a912410c1c90098eaf2" ;;
+        *) echo -e "${RED}❌ Неподдерживаемая архитектура: $GO_ARCH${NC}"; exit 1 ;;
+    esac
+
+
+    for url in "https://go.dev/dl/$GO_TGZ" "https://mirrors.aliyun.com/golang/$GO_TGZ"; do
+        if curl -fsSL --retry 2 "$url" -o "$TMP_DIR/go.tgz" && \
+           echo "$GO_SHA256  $TMP_DIR/go.tgz" | sha256sum -c --quiet - && \
+           tar -C "$TMP_DIR/go" --strip-components=1 -xzf "$TMP_DIR/go.tgz"; then
+            break
+        fi
+        echo -e "${YEL}Не удалось скачать Go с $url, пробую зеркало...${NC}"
+    done
+    rm -f "$TMP_DIR/go.tgz"
+
+    [ -x "$TMP_DIR/go/bin/go" ] || { echo -e "${RED}❌ Не удалось развернуть Go тулчейн${NC}"; exit 1; }
+    GO_BIN="$TMP_DIR/go/bin/go"
+fi
+
+# Скачивание свежих исходников tproxy-server
+echo "Скачивание исходников tproxy-server..."
+curl -fsSL --retry 2 "https://github.com/telegramdesktop/tproxy-server/archive/refs/heads/master.tar.gz" \
+    | tar -xz -C "$TMP_SRC" --strip-components=1 || { echo -e "${RED}❌ Ошибка скачивания исходников tproxy-server${NC}"; exit 1; }
+
+echo "Компиляция бинарника..."
+cd "$TMP_SRC"
+CGO_ENABLED=0 "$GO_BIN" build -trimpath -ldflags="-s -w" -o "$TMP_DIR/tproxy-server" ./cmd/tproxy-server \
+    || { echo -e "${RED}❌ Ошибка сборки tproxy-server${NC}"; exit 1; }
+
+install -m 755 "$TMP_DIR/telemt" /usr/local/bin/telemt
+install -m 755 "$TMP_DIR/tproxy-server" /usr/local/bin/tproxy-server
+)
+[[ $? == 0 ]] || exit 1
 
 mkdir -p /etc/telemt /opt/telemt
 
@@ -81,27 +140,10 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now telemt
-
-# 2. Загрузка и сборка tproxy-server (без зависимости от git)
-echo -e "${GRN}[2/4] Загрузка и сборка tproxy-server...${NC}"
-GO_ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-mkdir -p /opt/go
-curl -sL "https://go.dev/dl/go1.22.6.linux-${GO_ARCH}.tar.gz" | tar -C /opt/go --strip-components=1 -xz
-
-# Скачиваем архив исходников напрямую через curl
-rm -rf /tmp/tproxy-source
-mkdir -p /tmp/tproxy-source
-curl -sL "https://github.com/telegramdesktop/tproxy-server/archive/refs/heads/master.tar.gz" | tar -xz -C /tmp/tproxy-source --strip-components=1
-
-# Статическая сборка (CGO_ENABLED=0 не требует gcc/make)
-cd /tmp/tproxy-source
-CGO_ENABLED=0 /opt/go/bin/go build -trimpath -ldflags="-s -w" -o /usr/local/bin/tproxy-server ./cmd/tproxy-server
-chmod +x /usr/local/bin/tproxy-server
-rm -rf /tmp/tproxy-source /opt/go
-cd /root
+systemctl enable telemt && systemctl restart telemt || exit 1
 
 # 3. Конфигурация tproxy-server
+echo -e "${GRN}[3/4] Настройка конфигурации tproxy-server...${NC}"
 mkdir -p /etc/tproxy-server
 
 # Токен подписи (строго 32 байта)
@@ -162,7 +204,6 @@ cat <<EOF > /etc/tproxy-server/config.json
 }
 EOF
 
-# Порт бэкенда изменен на 9000
 cat <<EOF > /etc/tproxy-server/profiles.json
 {
   "profiles": [
@@ -180,7 +221,7 @@ chmod 0400 /etc/tproxy-server/token.key
 chmod 0600 /etc/tproxy-server/profiles.json
 chown -R telemt:telemt /etc/tproxy-server
 
-# Служба tproxy-server (Wants вместо Requires)
+# Служба tproxy-server
 cat <<EOF > "/etc/systemd/system/tproxy-server.service"
 [Unit]
 Description=Telegram Web Proxy Relay
@@ -202,7 +243,7 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now tproxy-server
+systemctl enable tproxy-server && systemctl restart tproxy-server || exit 1
 
 # 4. Экспорт переменной для родительского скрипта autoXRAY
 export MTProto="tg://webproxy?server=${DOMAIN}&secret=${SECRET}"
@@ -212,5 +253,6 @@ if systemctl is-active --quiet telemt && systemctl is-active --quiet tproxy-serv
     echo -e "${GRN}✅ TeleMT (9000) и tproxy-server (8080) успешно запущены! (${DOMAIN})${NC}"
 else
     echo -e "${RED}⚠️ Ошибка запуска! Проверьте логи: journalctl -u telemt -u tproxy-server -e${NC}"
+    exit 1
 fi
 sleep 1

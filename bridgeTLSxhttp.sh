@@ -191,11 +191,17 @@ EOF
 ulimit -n 65535
 
 # Установка Xray
-bash -c "$(curl -sL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --version v26.9.9
+downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh)" || exit 1
+[[ -n "$downloaded_script" ]] || exit 1
+bash -c "$downloaded_script" @ install --version v26.11.9 || exit 1
+unset downloaded_script
 
 WEB_PATH="/var/www/$DOMAIN"
 mkdir -p "$WEB_PATH"
-bash -c "$(curl -sL https://github.com/rrz/autoXRAY/raw/refs/heads/main/test/gen_page3.sh)" -- "$WEB_PATH"
+downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/gen_page3.sh)" || exit 1
+[[ -n "$downloaded_script" ]] || exit 1
+bash -c "$downloaded_script" -- "$WEB_PATH" || exit 1
+unset downloaded_script
 
 # ================= ACME.SH =================
 CONFIG_PATH="/etc/nginx/conf.d/default.conf"
@@ -319,7 +325,7 @@ server {
     }
 }
 EOF
-systemctl restart nginx
+nginx -t && systemctl restart nginx || exit 1
 
 SCRIPT_DIR=/usr/local/etc/xray
 socksUser=$(openssl rand -base64 16 | tr -dc 'A-Za-z0-9' | head -c 6)
@@ -727,14 +733,19 @@ for item in "${CONFIGS_ARRAY[@]}"; do
 done | base64 | tr -d '\n' > "$WEB_PATH/$path_subpage.json"
 printf '\n' >> "$WEB_PATH/$path_subpage.json"
 
-systemctl restart xray
+/usr/local/bin/xray run -test -config "$SCRIPT_DIR/config.json" || exit 1
+systemctl restart xray || exit 1
 
 subPageLink="https://$DOMAIN/$path_subpage.json"
 configListLink="https://$DOMAIN/$path_subpage.html"
 
 if [ "$INSTALL_MTP" = true ]; then
     echo -e "\n\n${GRN}Устанавливаем Telegram Web Proxy ${NC}"
-    source <(curl -sL https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/telegram/web-proxy.sh)
+    downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/telegram/web-proxy.sh)" || exit 1
+    [[ -n "$downloaded_script" ]] || exit 1
+    source /dev/stdin <<< "$downloaded_script"
+    [[ $? == 0 ]] || exit 1
+    unset downloaded_script
 else
     MTProto=""
 fi

@@ -3,7 +3,7 @@ Bash-скрипт для автоматической настройки ядр�
 
 Актуальный репозиторий: [rrz/autoXRAY](https://github.com/rrz/autoXRAY).
 
-Новая версия `autoXRAY2.sh` использует TLS на порту 443, Xray v26.9.9 и Telegram Web Proxy. Подписка содержит только ссылки на подключения; маршруты выбираются в клиентском приложении. Прежние `autoXRAY1.sh` и `autoXRAYselfRUbrEUxhttp.sh` сохранены.
+Новая версия `autoXRAY2.sh` использует TLS на порту 443, Xray v26.11.9 и Telegram Web Proxy. Подписка содержит только ссылки на подключения; маршруты выбираются в клиентском приложении. Перед установкой обновите клиентские приложения. Прежние `autoXRAY1.sh` и `autoXRAYselfRUbrEUxhttp.sh` сохранены.
 
 **UPD5: Добавлены MTProto FakeTLS, Hysteria2, можно выбирать ставить ли MTP/WARP** 
 

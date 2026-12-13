@@ -138,10 +138,16 @@ WEB_PATH="/var/www/$DOMAIN"
 mkdir -p "$WEB_PATH"
 
 # Генерируем сайт маскировку
-bash -c "$(curl -sL https://github.com/rrz/autoXRAY/raw/refs/heads/main/test/gen_page3.sh)" -- "$WEB_PATH"
+downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/gen_page3.sh)" || exit 1
+[[ -n "$downloaded_script" ]] || exit 1
+bash -c "$downloaded_script" -- "$WEB_PATH" || exit 1
+unset downloaded_script
 
 # Установка Xray
-bash -c "$(curl -sL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --version v26.9.9
+downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh)" || exit 1
+[[ -n "$downloaded_script" ]] || exit 1
+bash -c "$downloaded_script" @ install --version v26.11.9 || exit 1
+unset downloaded_script
 
 # ==========================================
 # Блок ACME.SH (Установка и выпуск сертификата)
@@ -341,7 +347,7 @@ server {
 }
 EOF
 
-systemctl restart nginx
+nginx -t && systemctl restart nginx || exit 1
 echo -e "${GRN}✅ Конфигурация nginx обновлена.${NC}"
 
 SCRIPT_DIR=/usr/local/etc/xray
@@ -550,7 +556,8 @@ cat << 'EOF' | envsubst > "$SCRIPT_DIR/config.json"
 }
 EOF
 
-systemctl restart xray
+/usr/local/bin/xray run -test -config "$SCRIPT_DIR/config.json" || exit 1
+systemctl restart xray || exit 1
 echo -e "Перезапуск XRAY"
 
 # Формирование ссылок
@@ -575,7 +582,11 @@ ALL_LINKS_TEXT=""
 
 if [ "$INSTALL_MTP" = true ]; then
     echo -e "\n\n${GRN}Устанавливаем Telegram Web Proxy ${NC}"
-    source <(curl -sL https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/telegram/web-proxy.sh)
+    downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/telegram/web-proxy.sh)" || exit 1
+    [[ -n "$downloaded_script" ]] || exit 1
+    source /dev/stdin <<< "$downloaded_script"
+    [[ $? == 0 ]] || exit 1
+    unset downloaded_script
 else
     echo -e "\n\n${YEL}Установка Telegram Web Proxy пропущена.${NC}"
     MTProto=""
