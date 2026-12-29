@@ -1,30 +1,99 @@
-# autoXRAY - личный ВПН сервер
-Bash-скрипт для автоматической настройки ядра [Xray](https://github.com/XTLS/Xray-core). Предназначен для удобного получения актуальных конфигураций VPN для семейного/личного использования, настраивает selfsteal VLESS [XHTTP](https://github.com/XTLS/Xray-core/discussions/4113#discussioncomment-11468947) / [RAW](https://github.com/XTLS/REALITY/blob/main/README.en.md) REALITY.
+# autoXRAY — личный VPN-сервер
+Bash-скрипт для автоматической настройки ядра [Xray](https://github.com/XTLS/Xray-core). Позволяет быстро получить актуальные конфигурации VPN для личного или семейного использования.
 
-Актуальный репозиторий: [rrz/autoXRAY](https://github.com/rrz/autoXRAY).
+Форк: [rrz/autoXRAY](https://github.com/rrz/autoXRAY). Основа документации —
+[оригинальный репозиторий xVRVx/autoXRAY](https://github.com/xVRVx/autoXRAY), сверена с [версией от 23 декабря 2026 года](https://github.com/xVRVx/autoXRAY/tree/5881636b).
+Особенности этого форка: личные подписки через `autoxray-user`, маршруты выбираются в клиенте,
+а Caddy-мост сохраняет этот принцип. Старые `autoXRAY1.sh` и `autoXRAYselfRUbrEUxhttp.sh` сохранены.
 
-Новая версия `autoXRAY2.sh` использует TLS на порту 443, Xray v26.11.9 и Telegram Web Proxy. Подписка содержит только ссылки на подключения; маршруты выбираются в клиентском приложении. Перед установкой обновите клиентские приложения. Прежние `autoXRAY1.sh` и `autoXRAYselfRUbrEUxhttp.sh` сохранены.
+### ✨ Что вы получите
 
-**UPD5: Добавлены MTProto FakeTLS, Hysteria2, можно выбирать ставить ли MTP/WARP** 
+* **3 протокола на порту 443:** `VLESS XHTTP TLS`, `VLESS RAW TLS VISION`, `Hysteria2`
+* **Стандартная подписка:** ссылки `vless://` / `hy2://` без встроенной маршрутизации; Happ и INCY используют выбранный вами профиль
+* **Личные ссылки для друзей:** отдельные ключи, отзыв доступа и последнее подключение через `autoxray-user`
+* **Telegram Web Proxy:** устанавливается по выбору
+* **Веб-страница сервера:** готовые ссылки для клиентов и QR-коды для смартфона
+* **Страница маскировки:** с защитой от active probing
 
-**UPD4: Основной скрипт автоматически ставит WARP-cli.** 
+## 📌 Что нового
 
-**UPD3: Основной и Экспериментальный скрипты объединены, ss2022 удален.** 
+| Обновление | Суть |
+|:--|:--|
+| **UPD5** | Ядро переведено на `v26.12.22` — обновите клиентские приложения |
+| **UPD4** | Добавлен caddyBridge.sh - мост xhttp без xray, только caddy  |
+| **UPD3** | Все инбаунды переведены на **443** порт |
+| **UPD2** | Описание неактуальных скриптов → [old/oldScriptReadme.md](old/oldScriptReadme.md) |
+| **UPD1** | Добавлен раздел [«Мост RU → EU»](#bridge) |
 
-**UPD2: Описание неактуальных скриптов перемещено в [oldScriptReadme.md](https://github.com/rrz/autoXRAY/blob/main/old/oldScriptReadme.md).**
+---
 
-**UPD1: Добавлен новый раздел — [построение моста RU -> EU](#%D0%BD%D0%B0%D1%81%D1%82%D1%80%D0%B0%D0%B8%D0%B2%D0%B0%D0%B5%D0%BC-%D0%BC%D0%BE%D1%81%D1%82-ru---eu).**
+<a id="install"></a>
+## 🚀 Быстрый старт
 
-Тестируется на: чистом Debian 12 с root правами.
+Для установки надо [арендовать VPS](#servers), [получить домен](#domain) и запустить скрипт:
 
-===========================================================================
+```bash
+bash -c "$(curl -L https://raw.githubusercontent.com/rrz/autoXRAY/main/autoXRAY2.sh)" -- вашДОМЕН.com
+```
 
-## Конфигурация со стандартной подпиской (рекомендуется)
-Будем использовать маскировку под собственный сайт (selfsteal), который крутится на вашем же VPS. 
+Скрипт сам поставит Xray и Nginx, выпустит TLS-сертификат, сгенерирует UUID/ключи/пароли, поднимет сайт-маскировку и выдаст готовые ссылки на конфиги.
 
-Для установки надо [арендовать VPS](#выбор-сервера-подбирал-промо-тарифы) и [получить домен](#получаем-домен).
+---
 
-Подписка содержит обычные `vless://`/`hy2://` ссылки и не добавляет собственную маршрутизацию. Поэтому HAPP и INCY могут применить любой профиль, выбранный пользователем. Готовые профили для нужного клиента доступны в [hydraponique/roscomvpn-routing](https://github.com/hydraponique/roscomvpn-routing).
+## 📋 Требования
+
+| Параметр | Значение |
+|:--|:--|
+| **ОС** | Чистый **Debian 12 / 13** (Ubuntu работает, но скрипт предупредит) |
+| **Сервер** | VPS с собственным IP, чистая система с root доступом |
+| **Домен** | Свой домен **или бесплатный поддомен**, A-запись → IP сервера |
+| **Порты** | TCP `80` (ACME), TCP `443` (VLESS/сайт) и UDP `443` (Hysteria2) должны быть свободны |
+| **Время** | ~5 минут на установку |
+
+
+---
+<a id="servers"></a>
+## 🖥️ Выбор сервера
+
+Выберите VPS с доступным из вашей сети IP и поддерживаемой ОС. Для моста нужны два сервера: RU и EU.
+Список хостеров и предложений есть в [оригинальном README](https://github.com/xVRVx/autoXRAY#servers).
+Условия, цены и доступность IP проверяйте перед арендой.
+
+---
+<a id="domain"></a>
+## 🌐 Получаем домен
+
+### 🆓 Бесплатный поддомен
+Бесплатные поддомены вызывают повышенное внимание у РКН. Рекомендую покупать свой домен. Некоторые хостеры против использования бесплатных поддоменов.
+
+1. Зарегистрируйтесь в [cloudns](https://www.cloudns.net/aff/id/1919804/)
+2. **Управление → DNS Хостинг → Создать зону → Свободная зона** → введите случайное имя поддомена
+3. Создайте A-запись: **Новая запись → Тип А → Хост (имя субдомена) → Указывает на (IP адрес вашего VPS)**
+
+Альтернативы: [duckdns.org](https://www.duckdns.org/) · [freedns.afraid.org](https://freedns.afraid.org/)
+
+### 💳 Платный домен + бесплатный DNS-хостинг
+
+- [cloudns](https://www.cloudns.net/aff/id/1919804/) - тут также можно приобрести домен и воспользоваться бесплатным ДНС.
+- [senko.digital](https://senko.digital/?ref=47670) — здесь же можно арендовать промо-VPS. Платные домены, как правило, работают стабильнее бесплатных поддоменов.
+
+> [!IMPORTANT]
+> DNS-записи обновляются **не сразу**: иногда 15 минут, иногда — час и более. Проверить: [xseo.in/dns](https://xseo.in/dns).
+
+---
+
+
+## 📱 Подключение клиентов
+
+Скопируйте **ссылку на подписку** со странички подписки в приложение:
+
+- iOS / macOS / Android: [Happ](https://www.happ.su/main/ru), [INCY](https://incy.cc/) или [v2rayTun](https://v2raytun.com/).
+- Windows / Linux: Happ, INCY или [v2rayN](https://github.com/2dust/v2rayN/releases/).
+
+Подписка не добавляет правила маршрутизации и не переключает профиль Happ.
+Выберите профиль в приложении; готовые варианты есть в
+[hydraponique/roscomvpn-routing](https://github.com/hydraponique/roscomvpn-routing).
+Перед подключением обновите клиент: основной скрипт устанавливает Xray `v26.12.22`.
 
 ### Личные ссылки для друзей
 
@@ -48,208 +117,145 @@ sudo install -m 755 autoxray-user /usr/local/bin/autoxray-user
 sudo autoxray-user init
 ```
 
-```bash
 
-bash -c "$(curl -L https://raw.githubusercontent.com/rrz/autoXRAY/main/autoXRAY2.sh)" -- вашДОМЕН.com
-```
+---
 
-**Вы получите:**
-1) VLESS XHTTP TLS на 443 порту.
-2) VLESS RAW TLS VISION на 443 порту.
-3) Hysteria2 на 443 порту.
-4) Telegram Web Proxy на 443 порту при выборе установки.
-5) vless XHTTP tls EXTRA - 8443 порт
-6) vless WS tls - 8443 порт
-7) vless GRPC tls - 8443 порт
-8) MTProto proxy FakeTLS на 443 порту.
+## 🔄 Обновление
 
+### 🔹 Только ядро Xray
 
-===========================================================================
-
-## Выбор сервера (подбирал промо тарифы)
-
-- [XorekCloud](https://xorek.cloud/?from=28522) - промо тариф за 149 руб./мес. (полноценный за 249).
-- [netgrid](https://netgrid.host/ru?from=5893) - промо от 2€
-- [intezio](https://intezio.net/?ref=3d2bf6736da6) - промо от 179 руб.
-- [notbad](https://my.notbad.cloud/?from=188) - от 3$, есть оплата рублями, хороший курс и канал.
-- [senko.digital](https://senko.digital/?ref=47670) - от 2€, есть днс-хостинг и домены для selfsteel, есть оплата СБП.
-
-- [cloudcore](https://cloudcore.ru/?affiliate_uuid=e9ad7432-7898-4de2-8606-38eb90e0c1a6) - ru сервера от 100 рублей, для моста ru-eu.
-
-
-Имейте в виду, что подсети популярных хостинг-провайдеров, таких как аеза, pq(ufo), ishosting и др., заблокированы многими провайдерами(РКН). К ним порой даже невозможно подключиться по SSH (без VPN). Поэтому, пожалуйста, не используйте их или не жалуйтесь, что у вас не работает основной скрипт.
-
-
-## Получаем домен
-
-**Получаем бесплатный поддомен**: регестрируемся в [cloudns](https://www.cloudns.net/aff/id/1919804/). Далее: Управление -> DNS Хостинг -> Создать зону -> Свободная зона -> вводим рандомное имя для поддомена.
-Теперь надо создать A-запись: Новая запись -> Тип А -> Хост (имя субдомена) -> Указывает на (IP адрес вашего VPS).
-
-Еще бесплатный поддомен можно получить тут: https://www.duckdns.org/ или https://freedns.afraid.org/
-
-**Платный домен и бесплатный днс-хостинг можно получить** в [senko.digital](https://senko.digital/?ref=47670). Здесь же можно арендовать промо VPS.
-Платные сервисы, как правило, работают стабильнее.
-
-Помните, что DNS-записи обновляются не сразу: иногда это занимает 15 минут, иногда — час и более. Проверить - [xseo.in/dns](https://xseo.in/dns).
-
-
-
-## Настройка VPN
-**Скопируйте конфиг (страничка подписки) в специализированное приложение:**
-
-- iOS/macOS: [Happ](https://www.happ.su/main/ru), [INCY](https://incy.cc/) или [v2rayTun](https://v2raytun.com/)
-- Android: [Happ](https://www.happ.su/main/ru), [INCY](https://incy.cc/) или [v2rayTun](https://v2raytun.com/)
-- Windows: [Happ](https://www.happ.su/main/ru), [INCY](https://incy.cc/), [winLoadXray](https://github.com/xVRVx/winLoadXRAY/releases/latest/download/winLoadXRAY.exe) или [v2rayN](https://github.com/2dust/v2rayN/releases/)
-- Linux: [Happ](https://www.happ.su/main/ru), [INCY](https://incy.cc/) или [v2rayN](https://github.com/2dust/v2rayN/releases/)
-
-
-===========================================================================
-
-## Пояснение и рекомендации
-
-Сейчас в сети много инструкций по установке GUI-панелей, таких как PasarGuard, 3x-ui или новая RemnaWave. Однако все они избыточны для домашнего использования, так как предназначены для крупных проектов и отличаются высокой сложностью настройки (также используют ядро xray). 
-
-Мануал, который необходимо пройти до получения первого рабочего конфига, занимает более 10 страниц. 
-Кроме того, подходящий конфиг для Xray нужно ещё поискать и правильно настроить — с этим отлично справляется данный скрипт.
-
-Без GUI и базы данных Xray потребляет меньше ресурсов сервера и отлично подходит для запуска на слабых VPS-конфигурациях!
-
-При каждом запуске autoXRAY генерирует новые UUID, ключи и пароли для защиты пользователей.
-
-**Преимущества selfsteal**
-- Сайт всегда работает на вашем ВПС - устраняется точка отказа.
-- Ниже пинг - быстрее соединение.
-- Не используются CDN, которые есть на многих популярных сайтах.
-- Лучше маскировка - т.к. сайт находится в той же сети что и сервер.
-
-**Перейти на алгоритм BBR**
-Текущий скрипт автоматически настраивает включение BBR.
-Если у вас много одновременных подключений, то можно включить алгоритм BBR (от гугла) - поможет повысить пропускную способность VPN.
-Проверка текущего алгоритма: sysctl net.ipv4.tcp_congestion_control
-
-
-## Как обновить autoXRAY
-
-**Весь скрипт**: если пользуетесь подпиской, то запомните ее ссылку, переустановите скрипт и поменяйте путь на старый в /var/www/домен/xxxXXXxxx.json после этого обновите подписку в приложении.
-Если только ключами, то такой возможности нет. P.S.: удобно воспользоваться QR-кодом для переноса на мобильное устройство.
-
-**Только ядро**
 ```bash
 bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
 ```
-**Обновить WARP-cli**
+
+### 🔹 Весь скрипт
+
+В этом форке повторная установка при наличии `/usr/local/etc/xray/autoxray-users.json`
+заблокирована, чтобы не потерять личные ключи. Для управления доступом используйте `autoxray-user`.
+Перед изменениями сохраните `/usr/local/etc/xray`, `/var/www/вашДОМЕН.com` и конфигурацию Nginx.
+Обновление ядра командой выше не требует повторной установки всего скрипта.
+
+---
+
+## 🧹 Удаление
+
+**🔹 Удаляем nginx & acme**
+
 ```bash
-bash <(curl -fsSL https://gitlab.com/fscarmen/warp/-/raw/main/menu.sh) v
+systemctl disable nginx; systemctl stop nginx xray 2>/dev/null; apt remove nginx -y; ~/.acme.sh/acme.sh --uninstall 2>/dev/null; rm -rf /root/.acme.sh /var/lib/xray
 ```
 
-## Как удалить скрипт
-**Удаляем nginx & certbot**
-```
-systemctl disable nginx certbot; systemctl stop nginx certbot; apt remove nginx certbot -y
-```
+**🔹 Удаляем Xray**
 
-**Удаляем WARP-cli**
-```
-echo -e "y" | bash <(curl -fsSL https://gitlab.com/fscarmen/warp/-/raw/main/menu.sh) u
-```
-
-**Удаляем XRAY**
-```
+```bash
 bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ remove --purge
 ```
 
-**Удаляем MTProto Telemt**
+**🔹 Удаляем web-proxy**
+
+```bash
+bash -c "$(curl -L https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/telegram/web-proxy-uninstal.sh)"
 ```
-systemctl stop telemt; systemctl disable telemt; rm -f /etc/systemd/system/telemt.service /bin/telemt; systemctl daemon-reload
-```
 
-## Смена паролей и сайта маскировки
+---
+<a id="bridge"></a>
+## 🌉 Мост RU → EU
 
-Запустите скрипт заново - он сформирует новые конфигурации VPN для YouTube, chatGPT и других нужных сайтов.
+Многие сталкиваются с блокировками хостинг-сетей по TLS (особенно на мобильном интернете). Решение — мост между серверами в разных локациях.
 
-## Повышенная маскировка
+**1)** На заблокированный чистый VPS ставим стандартный рекомендованный скрипт и берём получившийся **VLESS XHTTP TLS stream-up (для моста)**:
 
-Настоятельно рекомендуется: сменить порт ssh со стандартного 22 на другой и/или сделать вход на сервер по ключу. Настроить файрвол и оставить открытыми порты для работы скрипта: ваш ssh порт, 80 для certbot, 443, 8443, 10443 для xray, 2408 для warp
-
-Если вы хотите погрузиться в дело конфигурации xray есть отличный [справочник](https://xtls.github.io/ru/config/outbounds/vless.html) и [руководство](https://github.com/XTLS/Xray-core/discussions/3518).
-
-Редактировать конфиг можно тут: **/usr/local/etc/xray/config.json**
-
-После изменений ядро надо перезапустить: **systemctl restart xray**
-
-
-===========================================================================
-
-## Настраиваем мост RU -> EU
-Многие столкнулись с блокировками хостинг-сетей по TLS (особенно при использовании мобильного интернета). Существует решение — построение моста между серверами в разных локациях. Для этого необходимо:
-
-1) На EU VPS ставим основной скрипт и берем получившуюся ссылку VLESS XHTTP TLS:
 ```bash
 bash -c "$(curl -L https://raw.githubusercontent.com/rrz/autoXRAY/main/autoXRAY2.sh)" -- поддомен1.вашДОМЕН.com
-
 ```
-2) На RU VPS ставим скрипт моста, передав ссылку VLESS XHTTP TLS:
+
+**2)** На RU-VPS ставим скрипт моста (нужен именно `vless XHTTP TLS`):
+
+Тут два варианта теперь есть, первый с ядром xray на борту:
 ```bash
 bash -c "$(curl -L https://raw.githubusercontent.com/rrz/autoXRAY/main/bridgeTLSxhttp.sh)" -- поддомен2.вашДОМЕН.com "vless://вашКонфигXHTTP"
 ```
-Установится прокси мост между серверами, итоговая цепочка: конфиг клиента -> ru VPS -> eu VPS -> зарубежный сайт
-
-Также можно взять vless RAW reality VISION и использовать предыдущий скрипт моста:
+Второй — HTTPS reverse proxy на Caddy, без установки Xray на RU-сервер:
 ```bash
-bash -c "$(curl -L https://raw.githubusercontent.com/rrz/autoXRAY/main/old/autoXRAYselfstealConfRUbrEU.sh)" -- поддомен2.вашДОМЕН.com "vless://вашКонфигRAW"
+bash -c "$(curl -L https://raw.githubusercontent.com/rrz/autoXRAY/main/caddyBridge.sh)" -- поддомен2.вашДОМЕН.com "vless://вашКонфигXHTTP"
 ```
-Также теперь можно использовать несколько xhttp конфигов, все они будут добавлены в мост.
 
--- поддомен2.Домен.Ком "vless://xhttp1" "vless://xhttp2" "vless://xhttp3"
+Итоговая цепочка:
 
-===
+```
+клиент → RU VPS → EU VPS → зарубежный сайт
+```
 
-**Если вы хотите пускать YouTube через ruVPS (у вас он без ТСПУ или вы поставили и настроили [zapret4rocket](https://github.com/IndeecFOX/zapret4rocket))**
+Можно передать несколько XHTTP-конфигов:
 
-Тогда в конфиге ruVPS, который лежит /usr/local/etc/xray/config.json надо добавить в секцию "domain": [сюда], "outboundTag": "direct"
 ```bash
-"geosite:youtube",
-"youtube.com",
-"googlevideo.com",
-"ytimg.com",
-"ggpht.com",
+bash caddyBridge.sh ru.example.com "vless://xhttp1" "vless://xhttp2"
 ```
-и перезапустить ядро: **systemctl restart xray**
 
-===========================================================================
+Caddy-мост предназначен для **отдельного чистого RU VPS** (Debian 12/13 или Ubuntu):
+A-запись домена должна указывать на RU-сервер, TCP-порты 80 и 443 должны быть свободны.
+Скрипт не останавливает существующие веб-серверы. Caddy сам выпускает и продлевает сертификат.
+Мост поддерживает `type=xhttp&security=tls`, включая `stream-up`; RAW/VISION, Reality и Hysteria2 через него не проходят.
+До EU-сервера используется HTTPS с проверкой сертификата и исходным SNI.
+Подробнее о проксировании: [документация Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
 
-## Отключение или рекдактирование маршрутов WARP-cli
-В конфиге /usr/local/etc/xray/config.json находим 
+Для проверки без установки (нужен Python 3):
+
 ```bash
-	{
-	  "outboundTag": "warp",
-	  "domain": ["2ip.io","habr.com","geosite:google-gemini","geosite:canva","geosite:openai","geosite:whatsapp","geosite:category-ru"]
-	}
+bash caddyBridge.sh --render-only ./caddy-preview ru.example.com "vless://вашКонфигXHTTP"
 ```
-**Чтобы отключить**: меняем "outboundTag": "warp" на "outboundTag": "direct"
 
+Результат: `Caddyfile`, `index.html` и подписка со случайным именем `.json` (base64-список ссылок).
+Каждая нода получает отдельный путь, поэтому одинаковые исходные XHTTP-пути не конфликтуют.
+В подписке есть соединение через RU и исходное прямое EU; встроенных маршрутов нет.
+После установки файлы находятся в `/var/www/ДОМЕН`, конфигурация — `/etc/caddy/Caddyfile`.
+Проверка: `caddy validate --config /etc/caddy/Caddyfile`; журнал: `journalctl -u caddy`.
 
-**Чтобы рекдактировать**: меняем строку "domain"
+Для личного доступа сначала создайте пользователя на **EU** через `autoxray-user add ИМЯ`,
+возьмите его XHTTP-ссылку и передайте мосту. UUID сохраняется: удаление пользователя на EU
+отключит и прямое соединение, и соединение через мост. `autoxray-user` на RU не устанавливается.
+Подписка моста общая для всех переданных ссылок — не передавайте друзьям подписку с чужими ключами.
+Существующие личные EU-подписки автоматически мостом не дополняются.
+Повторная установка поверх существующего Caddyfile или каталога сайта остановится без перезаписи.
 
-После изменений ядро надо перезапустить: **systemctl restart xray**
+---
 
-После этого можно удалить WARP-cli, если это необходимо.
+## 🔐 Повышенная маскировка
 
-**Если возникла ошбика при установке WARP** - [читайте инструкцию.](https://github.com/rrz/autoXRAY/blob/main/test/warp-readme.md)
+**Настоятельно рекомендуется:**
 
-===========================================================================
-# Сборка с MTProto proxy FakeTLS для ТГ
+- сменить порт SSH со стандартного `22` на другой и/или сделать вход по ключу;
+- настроить файрвол: SSH, TCP `80` и `443`, UDP `443` для Hysteria2; для Caddy-моста достаточно SSH и TCP `80`/`443`.
+- настройте раздельное туннелирование и нужные маршруты в клиентском приложении.
 
-В связи с начавшейся блокировкой Telegram выпускаю новую сборку с MTProxy на порту 443 и маскировкой под собственный сайт на основе [Telemt](https://github.com/telemt/telemt/blob/main/docs/QUICK_START_GUIDE.ru.md).
+### Ручная настройка Xray
 
-**Принцип работы**
+Если хотите углубиться в конфигурацию Xray — есть отличный [справочник](https://xtls.github.io/ru/config/outbounds/vless.html) и [руководство](https://github.com/XTLS/Xray-core/discussions/3518).
 
-443 XRAY -> MTP TELEMT -> сайт заглушка
+Редактировать конфиг: **`/usr/local/etc/xray/config.json`**
 
-Конфигурация: /etc/telemt/telemt.toml
+После изменений ядро надо перезапустить: **`systemctl restart xray`**
 
-===========================================================================
+---
 
-Скрипты будут дорабатываться до актуального состояния.
+## 🧩 Можно поставить WARP
 
-**[Поддержать автора.](https://github.com/xVRVx/autoXRAY)**
+Инструкция по установке - [warp-readme.md](test/warp/warp-readme.md).
+
+---
+
+## ❓ Прочее
+
+### 👥 Конфиги для нескольких пользователей
+
+Используйте `autoxray-user` (см. выше): отдельная GUI-панель не нужна.
+`status` показывает последний подтверждённый запрос, а не присутствие онлайн.
+
+### 🔑 Смена паролей и сайта маскировки
+
+Для отзыва личного доступа выполните `autoxray-user remove ИМЯ`, затем при необходимости создайте его заново.
+Повторный запуск установщика не является способом обновить сервер с личными подписками.
+
+---
+
+Оригинальный проект и поддержка автора: [xVRVx/autoXRAY](https://github.com/xVRVx/autoXRAY).

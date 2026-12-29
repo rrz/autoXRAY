@@ -1,0 +1,18 @@
+.DS_Store
+.nvimlog
+*.swp
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Local projects and generated credentials
+/.private-awg/
+/awg-android-fix/
+/caddy-preview/
+/autoxray-users.json
+
+# Local automated tests
+/test/**/test_*.py
+/test/**/test-*.sh
+/test/**/*-test.sh
+!/test/telemt-test.sh

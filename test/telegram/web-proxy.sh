@@ -1,5 +1,64 @@
+#!/usr/bin/env bash
+tproxy_select_carrier() {
+    local choice=${1:-}
+    if [[ -z "$choice" ]]; then
+        printf '%s\n' 'Транспорт Telegram WEB Proxy' '1) HTTPS' '2) HTTPS Lanes' '3) WebSocket (по умолчанию)' '4) WebSocket Lanes' >&2
+        read -r -p 'Выберите режим [3] > ' choice || choice=3
+    fi
+    case "${choice:-3}" in
+        1|https) TPROXY_CARRIER_MODE=https ;;
+        2|https-lanes) TPROXY_CARRIER_MODE=https-lanes ;;
+        3|websocket|ws) TPROXY_CARRIER_MODE=websocket ;;
+        4|websocket-lanes) TPROXY_CARRIER_MODE=websocket-lanes ;;
+        *) echo "Неизвестный режим" >&2; return 1 ;;
+    esac
+}
+
+tproxy_change_carrier() (
+    set -euo pipefail
+    umask 077
+    local file=/etc/tproxy-server/profiles.json tmp backup
+    tproxy_select_carrier "${1:-}"
+    jq -e '[.profiles[] | select(.name == "default")] | length == 1' "$file" >/dev/null
+    if jq -e --arg m "$TPROXY_CARRIER_MODE" '.profiles[] | select(.name == "default") | (.carrier_mode // "https") == $m' "$file" >/dev/null; then
+        echo "Режим уже установлен ($TPROXY_CARRIER_MODE)"
+        exit 0
+    fi
+    tmp=$(mktemp "$file.new.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    jq --arg m "$TPROXY_CARRIER_MODE" '(.profiles[] | select(.name == "default") | .carrier_mode) = $m' "$file" > "$tmp"
+    chown --reference="$file" "$tmp"
+    chmod --reference="$file" "$tmp"
+    backup=$(mktemp "$file.bak.XXXXXX")
+    cp -p "$file" "$backup"
+    echo "Резервная копия $backup"
+    mv "$tmp" "$file"
+    if systemctl restart tproxy-server && sleep 2 && systemctl is-active --quiet tproxy-server &&
+       curl -fsS --max-time 4 http://127.0.0.1:8081/metrics | grep '^tproxy_sessions_live ' >/dev/null; then
+        echo "Применён режим $TPROXY_CARRIER_MODE"
+    else
+        echo "Проверка не прошла, восстанавливаю исходный профиль" >&2
+        cp -p "$backup" "$file"
+        systemctl restart tproxy-server
+        exit 1
+    fi
+)
+
+if [[ "${BASH_SOURCE[0]}" == "$0" || -z "${BASH_SOURCE[0]}" ]]; then
+    [[ ${1:-} == --set-carrier ]] || { echo "Для смены транспорта укажите --set-carrier [режим]" >&2; exit 1; }
+    tproxy_change_carrier "${2:-}"
+    exit $?
+fi
+
+# Старые установщики используют stdin для исходного кода.
+if [[ ${BASH_SOURCE[0]} == /dev/stdin ]]; then
+    tproxy_select_carrier "${TPROXY_CARRIER_MODE:-websocket}" || return 1
+else
+    tproxy_select_carrier "${TPROXY_CARRIER_MODE:-}" || return 1
+fi
+
 # === Telegram Web Proxy (TeleMT Classic + tproxy-server) ===
-echo -e "${GRN}Версия: 116 ${NC}"
+echo -e "${GRN}Версия: 117 ${NC}"
 sleep 1
 echo -e "\n${GRN}=== Установка бэкенда TeleMT и Web Proxy шлюза ===${NC}"
 
@@ -210,7 +269,8 @@ cat <<EOF > /etc/tproxy-server/profiles.json
     {
       "name": "default",
       "secret": "$SECRET",
-      "backend": "127.0.0.1:9000"
+      "backend": "127.0.0.1:9000",
+      "carrier_mode": "$TPROXY_CARRIER_MODE"
     }
   ]
 }

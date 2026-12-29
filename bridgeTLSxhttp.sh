@@ -7,7 +7,7 @@ YEL='\033[1;33m'
 CYAN='\033[1;36m'
 NC='\033[0m' # No Color
 
-echo -e "${GRN}Версия: 148-Bridge ${NC}"
+echo -e "${GRN}Версия: 171-rrz-Bridge ${NC}"
 sleep 1
 
 [[ $EUID -eq 0 ]] || { echo -e "${RED}❌ Скрипту нужны root права!${NC}"; exit 1; }
@@ -38,7 +38,7 @@ urldecode() {
 COUNT=${#VLESS_URLS[@]}
 echo -e "${GRN}Обнаружено $COUNT vless ссылок для моста!${NC}"
 
-declare -a NODE_UUID NODE_ADDR NODE_PORT NODE_NAME NODE_TYPE NODE_SEC NODE_FP NODE_SNI NODE_MODE NODE_PATH NODE_EXTRA NODE_ALPN
+declare -a NODE_UUID NODE_ADDR NODE_PORT NODE_NAME NODE_TYPE NODE_SEC NODE_FP NODE_SNI NODE_MODE NODE_PATH NODE_EXTRA NODE_ALPN NODE_FLOW
 declare -a BRIDGE_UUID
 
 # Базовый UUID: 3-я группа байт зарезервирована под vlessRoute (0000)
@@ -87,6 +87,7 @@ for (( i=0; i<COUNT; i++ )); do
     NODE_EXTRA[$i]="${params[extra]}"
     NODE_SNI[$i]="${params[sni]:-${NODE_ADDR[$i]}}"
     NODE_FP[$i]="${params[fp]:-firefox}"
+    NODE_FLOW[$i]="${params[flow]:-}"
     NODE_ALPN[$i]="${params[alpn]}"
 
     ROUTE_ID=$((i + 1))
@@ -96,25 +97,12 @@ done
 
 SERVER_PORT=443
 
-KEYRING_PKG=$([ "$ID" = "ubuntu" ] && echo "ubuntu-keyring" || echo "debian-archive-keyring")
-
-echo -e "${YEL}Подготовка официального репозитория Nginx для $ID ($VERSION_CODENAME)...${NC}"
-apt-get update && apt-get install -y curl gnupg2 ca-certificates lsb-release $KEYRING_PKG jq dnsutils openssl wget tar socat cron gettext-base
-
-curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/$ID $VERSION_CODENAME nginx" \
-    | tee /etc/apt/sources.list.d/nginx.list >/dev/null
-
-echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" \
-    | tee /etc/apt/preferences.d/99nginx >/dev/null
-
-apt-get update
-apt-get install -y nginx
-systemctl enable --now nginx
-systemctl enable --now cron
-
 LOCAL_IP=$(hostname -I | awk '{print $1}')
-DNS_IP=$(dig +short "$DOMAIN" | grep '^[0-9]' | head -n 1)
+if command -v dig >/dev/null 2>&1; then
+    DNS_IP=$(dig +short "$DOMAIN" A | awk '/^[0-9.]+$/ {print; exit}')
+else
+    DNS_IP=$(getent ahostsv4 "$DOMAIN" | awk '$1 !~ /^127[.]/ {print $1; exit}')
+fi
 
 if [ "$LOCAL_IP" != "$DNS_IP" ]; then
     echo -e "${RED}❌ Внимание: IP-адрес ($LOCAL_IP) не совпадает с A-записью $DOMAIN ($DNS_IP).${NC}"
@@ -170,6 +158,23 @@ case $fp_choice in
     *) fpBro="firefox" ;;
 esac
 
+KEYRING_PKG=$([ "$ID" = "ubuntu" ] && echo "ubuntu-keyring" || echo "debian-archive-keyring")
+
+echo -e "${YEL}Подготовка официального репозитория Nginx для $ID ($VERSION_CODENAME)...${NC}"
+apt-get update && apt-get install -y curl gnupg2 ca-certificates lsb-release $KEYRING_PKG jq dnsutils openssl wget tar socat cron gettext-base
+
+curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/$ID $VERSION_CODENAME nginx" \
+    | tee /etc/apt/sources.list.d/nginx.list >/dev/null
+
+echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" \
+    | tee /etc/apt/preferences.d/99nginx >/dev/null
+
+apt-get update
+apt-get install -y nginx
+systemctl enable --now nginx
+systemctl enable --now cron
+
 # BBR, MTU Probing и оптимизация буферов сокетов для моста
 cat <<EOF > /etc/sysctl.d/999-autoXRAY.conf
 net.core.default_qdisc=fq
@@ -193,14 +198,16 @@ ulimit -n 65535
 # Установка Xray
 downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh)" || exit 1
 [[ -n "$downloaded_script" ]] || exit 1
-bash -c "$downloaded_script" @ install --version v26.11.9 || exit 1
-unset downloaded_script
-
-WEB_PATH="/var/www/$DOMAIN"
-mkdir -p "$WEB_PATH"
-downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/gen_page3.sh)" || exit 1
-[[ -n "$downloaded_script" ]] || exit 1
-bash -c "$downloaded_script" -- "$WEB_PATH" || exit 1
+# Не запускаем новое ядро со старой конфигурацией во время установки.
+was_active=false
+if systemctl is-active --quiet xray; then
+    systemctl stop xray || exit 1
+    was_active=true
+fi
+if ! bash -c "$downloaded_script" @ install --version v26.12.22; then
+    "$was_active" && systemctl start xray
+    exit 1
+fi
 unset downloaded_script
 
 # ================= ACME.SH =================
@@ -253,6 +260,13 @@ else
     echo -e "${RED}Ошибка выпуска сертификата!${NC}"
     exit 1
 fi
+
+WEB_PATH="/var/www/$DOMAIN"
+mkdir -p "$WEB_PATH"
+downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/gen_page3.sh)" || exit 1
+[[ -n "$downloaded_script" ]] || exit 1
+bash -c "$downloaded_script" -- "$WEB_PATH" || exit 1
+unset downloaded_script
 
 path_subpage=$(openssl rand -base64 15 | tr -dc 'A-Za-z0-9' | head -c 20)
 path_xhttp=$(openssl rand -base64 15 | tr -dc 'a-z0-9' | head -c 6)
@@ -346,20 +360,16 @@ EOF
     EXTRA_VAL="${NODE_EXTRA[$i]}"
     if [ -z "$EXTRA_VAL" ]; then EXTRA_VAL="null"; fi
 
+    VLESS_SETTINGS=$(jq -cn --arg address "${NODE_ADDR[$i]}" --argjson port "${NODE_PORT[$i]}" \
+        --arg id "${NODE_UUID[$i]}" --arg flow "${NODE_FLOW[$i]}" \
+        '{address: $address, port: $port, id: $id, encryption: "none"}
+         + (if $flow == "" then {} else {flow: $flow} end)') || exit 1
+
     OUTBOUNDS+="$(cat <<EOF
     {
-      "mux": { "concurrency": -1, "enabled": false },
       "tag": "proxy-$i",
       "protocol": "vless",
-      "settings": {
-        "vnext":[
-          {
-            "port": ${NODE_PORT[$i]},
-            "users":[ { "id": "${NODE_UUID[$i]}", "encryption": "none" } ],
-            "address": "${NODE_ADDR[$i]}"
-          }
-        ]
-      },
+      "settings": $VLESS_SETTINGS,
       "streamSettings": {
         "network": "${NODE_TYPE[$i]}",
         "xhttpSettings": {
@@ -402,21 +412,10 @@ cat << EOF > "$SCRIPT_DIR/config.json"
   },
   "dns": {
     "servers": [
-      {
-        "address": "https+local://77.88.8.8/dns-query",
-        "domains": [
-          "geosite:category-ru",
-          "geosite:yandex",
-          "geosite:vk",
-          "domain:ru",
-          "domain:su",
-          "domain:xn--p1ai"
-        ],
-        "skipFallback": true
-      },
-      "https://8.8.4.4/dns-query",
-      "https://8.8.8.8/dns-query",
-      "https://1.1.1.1/dns-query"
+      "https+local://8.8.4.4/dns-query",
+      "https+local://8.8.8.8/dns-query",
+      "https+local://1.1.1.1/dns-query",
+      "localhost"
     ],
     "queryStrategy": "UseIPv4"
   },
@@ -510,13 +509,16 @@ $OUTBOUNDS
     {
       "tag": "direct",
       "protocol": "freedom",
-      "settings": {
-        "domainStrategy": "ForceIPv4"
+      "streamSettings": {
+        "sockopt": { "domainStrategy": "ForceIPv4" }
       }
     },
     {
       "tag": "block",
-      "protocol": "blackhole"
+      "protocol": "freedom",
+      "settings": {
+        "firewall": [{ "action": "block" }]
+      }
     }
   ],
   "routing": {
@@ -564,49 +566,6 @@ ALL_LINKS_TEXT=""
 
 # ================= 1. ПРОФИЛЬ АВТО-БАЛАНСИРОВЩИКА (если нод > 1) =================
 if [ $COUNT -gt 1 ]; then
-    OUT_AUTO_XHTTP=$(cat <<EOF
-    {
-      "mux": { "concurrency": -1, "enabled": false },
-      "tag": "proxy",
-      "protocol": "vless",
-      "settings": {
-        "vnext":[{
-          "address": "$DOMAIN",
-          "port": 443,
-          "users":[{ "id": "${BASE_BRIDGE_UUID}", "encryption": "none" }]
-        }]
-      },
-      "streamSettings": {
-        "network": "xhttp",
-        "security": "tls",
-        "tlsSettings": {
-          "serverName": "$DOMAIN",
-          "alpn": [ "h2" ],
-          "fingerprint": "$fpBro"
-        },
-        "xhttpSettings": {
-          "mode": "stream-up",
-          "path": "/$path_xhttp",
-          "extra": {
-            "noGRPCHeader": false,
-            "xPaddingBytes": "150-400",
-            "scMaxEachPostBytes": 3000000,
-            "scMinPostsIntervalMs": 0,
-            "scMaxBufferedPosts": 50,
-            "scStreamUpServerSecs": "90-180",
-            "xmux": {
-              "maxConcurrency": "2-4",
-              "cMaxReuseTimes": "800-1500",
-              "hMaxReusableSecs": "900-1200"
-            }
-          }
-        }
-      }
-    }
-EOF
-)
-
-
     link_auto_xhttp="vless://${BASE_BRIDGE_UUID}@$DOMAIN:443?security=tls&alpn=h2&type=xhttp&mode=stream-up&path=%2F$path_xhttp&extra=%7B%22noGRPCHeader%22%3Afalse%2C%22xPaddingBytes%22%3A%22150-400%22%2C%22scMaxEachPostBytes%22%3A3000000%2C%22scMinPostsIntervalMs%22%3A0%2C%22scMaxBufferedPosts%22%3A50%2C%22scStreamUpServerSecs%22%3A%2290-180%22%2C%22xmux%22%3A%7B%22maxConcurrency%22%3A%222-4%22%2C%22cMaxReuseTimes%22%3A%22800-1500%22%2C%22hMaxReusableSecs%22%3A%22900-1200%22%7D%7D&sni=$DOMAIN&fp=$fpBro#%F0%9F%87%B7%F0%9F%87%BA%20RU%3EEU%20%D0%90%D0%B2%D1%82%D0%BE%D0%B1%D0%B0%D0%BB%D0%B0%D0%BD%D1%81%D0%B8%D1%80"
 
     CONFIGS_ARRAY+=( "🇷🇺 RU>EU Автобалансир|$link_auto_xhttp" )
@@ -617,106 +576,6 @@ for (( i=0; i<COUNT; i++ )); do
     REMARK_BASE="${NODE_NAME[$i]}"
     if [ -z "$REMARK_BASE" ]; then REMARK_BASE="Node_$i"; fi
 
-    OUT_TLS_XHTTP=$(cat <<EOF
-    {
-      "mux": { "concurrency": -1, "enabled": false },
-      "tag": "proxy",
-      "protocol": "vless",
-      "settings": {
-        "vnext":[{
-          "address": "$DOMAIN",
-          "port": 443,
-          "users":[{ "id": "${BRIDGE_UUID[$i]}", "encryption": "none" }]
-        }]
-      },
-      "streamSettings": {
-        "network": "xhttp",
-        "security": "tls",
-        "tlsSettings": {
-          "serverName": "$DOMAIN",
-          "alpn": [ "h2" ],
-          "fingerprint": "$fpBro"
-        },
-        "xhttpSettings": {
-          "mode": "stream-up",
-          "path": "/$path_xhttp",
-          "extra": {
-            "noGRPCHeader": false,
-            "xPaddingBytes": "150-400",
-            "scMaxEachPostBytes": 3000000,
-            "scMinPostsIntervalMs": 0,
-            "scMaxBufferedPosts": 50,
-            "scStreamUpServerSecs": "90-180",
-            "xmux": {
-              "maxConcurrency": "2-4",
-              "cMaxReuseTimes": "800-1500",
-              "hMaxReusableSecs": "900-1200"
-            }
-          }
-        }
-      }
-    }
-EOF
-)
-
-    OUT_TLS_VISION=$(cat <<EOF
-    {
-      "mux": { "concurrency": -1, "enabled": false },
-      "tag": "proxy",
-      "protocol": "vless",
-      "settings": {
-        "vnext":[{
-          "address": "$DOMAIN",
-          "port": 443,
-          "users":[{ "id": "${BRIDGE_UUID[$i]}", "flow": "xtls-rprx-vision", "encryption": "none" }]
-        }]
-      },
-      "streamSettings": {
-        "network": "raw",
-        "security": "tls",
-        "tlsSettings": {
-          "serverName": "$DOMAIN",
-          "fingerprint": "$fpBro"
-        }
-      }
-    }
-EOF
-)
-
-    EXTRA_VAL="${NODE_EXTRA[$i]}"
-    if [ -z "$EXTRA_VAL" ]; then EXTRA_VAL="null"; fi
-
-    OUT_DIRECT_EU=$(cat <<EOF
-    {
-      "mux": { "concurrency": -1, "enabled": false },
-      "tag": "proxy",
-      "protocol": "vless",
-      "settings": {
-        "vnext":[{
-          "address": "${NODE_ADDR[$i]}",
-          "port": ${NODE_PORT[$i]},
-          "users":[{ "id": "${NODE_UUID[$i]}", "encryption": "none" }]
-        }]
-      },
-      "streamSettings": {
-        "network": "${NODE_TYPE[$i]}",
-        "xhttpSettings": {
-          "extra": $EXTRA_VAL,
-          "mode": "${NODE_MODE[$i]}",
-          "path": "${NODE_PATH[$i]}"
-        },
-        "security": "tls",
-        "tlsSettings": {
-          "serverName": "${NODE_SNI[$i]}",
-          "fingerprint": "${NODE_FP[$i]}",
-          "alpn": [ "h2", "http/1.1" ]
-        }
-      }
-    }
-EOF
-)
-
-
     link_xhttp="vless://${BRIDGE_UUID[$i]}@$DOMAIN:443?security=tls&alpn=h2&type=xhttp&mode=stream-up&path=%2F$path_xhttp&extra=%7B%22noGRPCHeader%22%3Afalse%2C%22xPaddingBytes%22%3A%22150-400%22%2C%22scMaxEachPostBytes%22%3A3000000%2C%22scMinPostsIntervalMs%22%3A0%2C%22scMaxBufferedPosts%22%3A50%2C%22scStreamUpServerSecs%22%3A%2290-180%22%2C%22xmux%22%3A%7B%22maxConcurrency%22%3A%222-4%22%2C%22cMaxReuseTimes%22%3A%22800-1500%22%2C%22hMaxReusableSecs%22%3A%22900-1200%22%7D%7D&sni=$DOMAIN&fp=$fpBro#RU%3EEU_xhttp_$REMARK_BASE"
     link_raw="vless://${BRIDGE_UUID[$i]}@$DOMAIN:443?security=tls&type=tcp&headerType=&path=&host=&flow=xtls-rprx-vision&sni=$DOMAIN&fp=$fpBro&spx=%2F#RU%3EEU_raw_$REMARK_BASE"
 
@@ -725,14 +584,16 @@ EOF
     CONFIGS_ARRAY+=( "Direct EU ($REMARK_BASE)|${VLESS_URLS[$i]}" )
 done
 
-# Корректное объединение JSON массива профилей
-
 # Подписка содержит только share-ссылки; маршруты задаются клиентом.
 for item in "${CONFIGS_ARRAY[@]}"; do
     printf '%s\n' "${item#*|}"
 done | base64 | tr -d '\n' > "$WEB_PATH/$path_subpage.json"
 printf '\n' >> "$WEB_PATH/$path_subpage.json"
 
+mkdir -p /var/log/xray || exit 1
+if id -u xray >/dev/null 2>&1; then
+    chown xray:xray /var/log/xray || exit 1
+fi
 /usr/local/bin/xray run -test -config "$SCRIPT_DIR/config.json" || exit 1
 systemctl restart xray || exit 1
 
@@ -743,7 +604,7 @@ if [ "$INSTALL_MTP" = true ]; then
     echo -e "\n\n${GRN}Устанавливаем Telegram Web Proxy ${NC}"
     downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/telegram/web-proxy.sh)" || exit 1
     [[ -n "$downloaded_script" ]] || exit 1
-    source /dev/stdin <<< "$downloaded_script"
+    source /dev/fd/3 3<<< "$downloaded_script"
     [[ $? == 0 ]] || exit 1
     unset downloaded_script
 else

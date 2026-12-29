@@ -7,7 +7,7 @@ YEL='\033[1;33m'
 CYAN='\033[1;36m'
 NC='\033[0m' # No Color
 
-echo -e "${GRN}Версия: 148 ${NC}"
+echo -e "${GRN}Версия: 171-rrz ${NC}"
 sleep 1
 
 [[ $EUID -eq 0 ]] || { echo -e "${RED}❌ Скрипту нужны root права!${NC}"; exit 1; }
@@ -29,27 +29,12 @@ if [ -e /usr/local/etc/xray/autoxray-users.json ]; then
     exit 1
 fi
 
-KEYRING_PKG=$([ "$ID" = "ubuntu" ] && echo "ubuntu-keyring" || echo "debian-archive-keyring")
-
-echo -e "${YEL}Подготовка официального репозитория Nginx для $ID ($VERSION_CODENAME)...${NC}"
-apt-get update && apt-get install -y curl gnupg2 ca-certificates lsb-release $KEYRING_PKG jq dnsutils openssl wget tar socat cron gettext-base
-
-# Добавление ключа и репозитория nginx.org
-curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
-
-echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/$ID $VERSION_CODENAME nginx" \
-    | tee /etc/apt/sources.list.d/nginx.list >/dev/null
-
-echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" \
-    | tee /etc/apt/preferences.d/99nginx >/dev/null
-
-apt-get update
-apt-get install -y nginx
-systemctl enable --now nginx
-systemctl enable --now cron
-
 LOCAL_IP=$(hostname -I | awk '{print $1}')
-DNS_IP=$(dig +short "$DOMAIN" | grep '^[0-9]' | head -n 1)
+if command -v dig >/dev/null 2>&1; then
+    DNS_IP=$(dig +short "$DOMAIN" A | awk '/^[0-9.]+$/ {print; exit}')
+else
+    DNS_IP=$(getent ahostsv4 "$DOMAIN" | awk '$1 !~ /^127[.]/ {print $1; exit}')
+fi
 
 if [ "$LOCAL_IP" != "$DNS_IP" ]; then
     echo -e "${RED}❌ Внимание: IP-адрес ($LOCAL_IP) не совпадает с A-записью $DOMAIN ($DNS_IP).${NC}"
@@ -111,6 +96,25 @@ case $fp_choice in
 esac
 # ============================
 
+KEYRING_PKG=$([ "$ID" = "ubuntu" ] && echo "ubuntu-keyring" || echo "debian-archive-keyring")
+
+echo -e "${YEL}Подготовка официального репозитория Nginx для $ID ($VERSION_CODENAME)...${NC}"
+apt-get update && apt-get install -y curl gnupg2 ca-certificates lsb-release $KEYRING_PKG jq dnsutils openssl wget tar socat cron gettext-base
+
+# Добавление ключа и репозитория nginx.org
+curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
+
+echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/$ID $VERSION_CODENAME nginx" \
+    | tee /etc/apt/sources.list.d/nginx.list >/dev/null
+
+echo -e "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" \
+    | tee /etc/apt/preferences.d/99nginx >/dev/null
+
+apt-get update
+apt-get install -y nginx
+systemctl enable --now nginx
+systemctl enable --now cron
+
 # Включаем BBR, MTU Probing и расширенные TCP-буферы ядра
 cat <<EOF > /etc/sysctl.d/999-autoXRAY.conf
 net.core.default_qdisc=fq
@@ -133,20 +137,19 @@ EOF
 ulimit -n 65535
 echo -e "${GRN}Лимиты применены. Текущий ulimit -n: $(ulimit -n) ${NC}"
 
-# Создание директории сайта
-WEB_PATH="/var/www/$DOMAIN"
-mkdir -p "$WEB_PATH"
-
-# Генерируем сайт маскировку
-downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/gen_page3.sh)" || exit 1
-[[ -n "$downloaded_script" ]] || exit 1
-bash -c "$downloaded_script" -- "$WEB_PATH" || exit 1
-unset downloaded_script
-
 # Установка Xray
 downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh)" || exit 1
 [[ -n "$downloaded_script" ]] || exit 1
-bash -c "$downloaded_script" @ install --version v26.11.9 || exit 1
+# Не запускаем новое ядро со старой конфигурацией во время установки.
+was_active=false
+if systemctl is-active --quiet xray; then
+    systemctl stop xray || exit 1
+    was_active=true
+fi
+if ! bash -c "$downloaded_script" @ install --version v26.12.22; then
+    "$was_active" && systemctl start xray
+    exit 1
+fi
 unset downloaded_script
 
 # ==========================================
@@ -221,6 +224,16 @@ else
     exit 1
 fi
 # ==========================================
+
+# Создание директории сайта
+WEB_PATH="/var/www/$DOMAIN"
+mkdir -p "$WEB_PATH"
+
+# Генерируем сайт маскировку
+downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/gen_page3.sh)" || exit 1
+[[ -n "$downloaded_script" ]] || exit 1
+bash -c "$downloaded_script" -- "$WEB_PATH" || exit 1
+unset downloaded_script
 
 path_xhttp=$(openssl rand -base64 15 | tr -dc 'a-z0-9' | head -c 6)
 path_subpage=$(openssl rand -base64 15 | tr -dc 'A-Za-z0-9' | head -c 20)
@@ -531,24 +544,23 @@ cat << 'EOF' | envsubst > "$SCRIPT_DIR/config.json"
     {
       "tag": "direct",
       "protocol": "freedom",
-      "settings": {
-        "domainStrategy": "ForceIPv4"
+      "streamSettings": {
+        "sockopt": { "domainStrategy": "ForceIPv4" }
       }
     },
     {
       "tag": "block",
-      "protocol": "blackhole"
+      "protocol": "freedom",
+      "settings": {
+        "firewall": [{ "action": "block" }]
+      }
     },
 	{
 	  "tag": "warp",
 	  "protocol": "socks",
 	  "settings": {
-		"servers": [
-		  {
-			"address": "127.0.0.1",
-			"port": 40000
-		  }
-		]
+		"address": "127.0.0.1",
+		"port": 40000
 	  },
 	  "targetStrategy": "ForceIPv4v6"
 	}
@@ -556,6 +568,10 @@ cat << 'EOF' | envsubst > "$SCRIPT_DIR/config.json"
 }
 EOF
 
+mkdir -p /var/log/xray || exit 1
+if id -u xray >/dev/null 2>&1; then
+    chown xray:xray /var/log/xray || exit 1
+fi
 /usr/local/bin/xray run -test -config "$SCRIPT_DIR/config.json" || exit 1
 systemctl restart xray || exit 1
 echo -e "Перезапуск XRAY"
@@ -584,7 +600,7 @@ if [ "$INSTALL_MTP" = true ]; then
     echo -e "\n\n${GRN}Устанавливаем Telegram Web Proxy ${NC}"
     downloaded_script="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/rrz/autoXRAY/refs/heads/main/test/telegram/web-proxy.sh)" || exit 1
     [[ -n "$downloaded_script" ]] || exit 1
-    source /dev/stdin <<< "$downloaded_script"
+    source /dev/fd/3 3<<< "$downloaded_script"
     [[ $? == 0 ]] || exit 1
     unset downloaded_script
 else
