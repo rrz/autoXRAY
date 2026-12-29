@@ -182,7 +182,8 @@ curl -sL https://get.acme.sh | sh -s email=mail@$DOMAIN
 ACME_BIN="$HOME/.acme.sh/acme.sh"
 
 CERT_EXISTS=false
-if $ACME_BIN --list | grep -q "$DOMAIN"; then
+if openssl x509 -in "$HOME/.acme.sh/${DOMAIN}_ecc/fullchain.cer" -noout -checkend 0 >/dev/null 2>&1 &&
+   [[ -s "$HOME/.acme.sh/${DOMAIN}_ecc/${DOMAIN}.key" ]]; then
     echo -e "${GRN}Сертификат для $DOMAIN уже существует в acme.sh.${NC}"
     CERT_EXISTS=true
 fi
@@ -191,12 +192,12 @@ if [ "$CERT_EXISTS" = false ]; then
     $ACME_BIN --register-account -m mail@$DOMAIN --server zerossl
 
     echo -e "\n${YEL}Выпуск сертификата (сначала ZeroSSL, затем Let's Encrypt)...${NC}"
-    $ACME_BIN --issue -d "$DOMAIN" -w /var/www/html --server zerossl --keylength ec-256
+    $ACME_BIN --issue -d "$DOMAIN" -w /var/www/html --server zerossl --keylength ec-384
     RET=$?
     
     if [ $RET -ne 0 ]; then
-        echo -e "${YEL}ZeroSSL не ответил, пробуем через Let's Encrypt...${NC}"
-        $ACME_BIN --issue -d "$DOMAIN" -w /var/www/html --server letsencrypt --keylength ec-256
+        echo -e "${YEL}Не удалось выпустить сертификат через ZeroSSL, пробуем через Let's Encrypt...${NC}"
+        $ACME_BIN --issue -d "$DOMAIN" -w /var/www/html --server letsencrypt --keylength ec-384
         RET=$?
     fi
 else
@@ -207,9 +208,7 @@ if [ $RET -eq 0 ]; then
     $ACME_BIN --install-cert -d "$DOMAIN" --ecc \
       --fullchain-file /var/lib/xray/cert/fullchain.pem \
       --key-file /var/lib/xray/cert/privkey.pem \
-      --reloadcmd "chmod 744 /var/lib/xray/cert/privkey.pem /var/lib/xray/cert/fullchain.pem; systemctl reload nginx; systemctl restart xray"
-
-    chmod 744 /var/lib/xray/cert/privkey.pem /var/lib/xray/cert/fullchain.pem
+      --reloadcmd "chgrp xray /var/lib/xray/cert/privkey.pem && chmod 640 /var/lib/xray/cert/privkey.pem && chmod 644 /var/lib/xray/cert/fullchain.pem && systemctl reload nginx && systemctl restart xray" || exit 1
 
     echo -e "\n${GRN}========================================"
     echo    "✅  Сертификат успешно настроен и применен!"
