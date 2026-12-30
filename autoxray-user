@@ -397,6 +397,11 @@ def client_routing_config(content, enabled):
         if end not in text or text.count(headers) != 2:
             fail("Блок маршрутизации Nginx изменён вручную.")
         text = text.split(end, 1)[1].replace(headers, "")
+    # Older installs inherited application/json from the owner's .json suffix.
+    text = re.sub(
+        r'(?m)^(    location = /[A-Za-z0-9_-]+\.json \{\n)(?=        add_header profile-title )',
+        r'\1        types { }\n        default_type text/plain;\n', text,
+    )
     if not enabled:
         return text.encode()
 

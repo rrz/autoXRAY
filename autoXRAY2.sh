@@ -293,6 +293,8 @@ server {
     }
 
     location = /${path_subpage}.json {
+        types { }
+        default_type text/plain;
         add_header profile-title "base64:YXV0b1hSQVk=";
         try_files \$uri =404;
     }
