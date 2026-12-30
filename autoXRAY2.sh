@@ -731,6 +731,8 @@ EOF
 /usr/local/bin/autoxray-user init --domain "$DOMAIN" --web-path "$WEB_PATH" \
     --path-xhttp "$path_xhttp" --fingerprint "$fpBro" --subscription-token "$path_subpage" || exit 1
 
+/usr/local/bin/autoxray-user client-routing on || exit 1
+
 # --- ФИНАЛЬНАЯ ПРОВЕРКА ---
 echo -e "\n${YEL}=== Финальная проверка статусов ===${NC}"
 

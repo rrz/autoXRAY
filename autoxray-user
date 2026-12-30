@@ -384,6 +384,77 @@ def init(args):
     print("Управление пользователями установлено. Добавить друга: autoxray-user add Маша")
 
 
+def client_routing_config(content, enabled):
+    text = content.decode()
+    start = "# BEGIN autoXRAY client routing\n"
+    end = "# END autoXRAY client routing\n"
+    headers = ('        add_header routing $ax_routing;\n'
+               '        add_header Vary "User-Agent";\n'
+               '        add_header Cache-Control "private, no-store";\n'
+               '        etag off;\n'
+               '        if_modified_since off;\n')
+    if text.startswith(start):
+        if end not in text or text.count(headers) != 2:
+            fail("Блок маршрутизации Nginx изменён вручную.")
+        text = text.split(end, 1)[1].replace(headers, "")
+    if not enabled:
+        return text.encode()
+
+    profile = {
+        "Name": "autoXRAY RU Direct", "LastUpdated": "1798629876",
+        "GlobalProxy": "true", "RouteOrder": "block-proxy-direct",
+        "RemoteDNSType": "DoH", "RemoteDNSDomain": "https://dns.google/dns-query",
+        "RemoteDNSIP": "8.8.8.8", "DomesticDNSType": "DoH",
+        "DomesticDNSDomain": "https://common.dns.yandex.net/dns-query",
+        "DomesticDNSIP": "77.88.8.8", "DnsHosts": {},
+        "Geoipurl": GEO_URL + "/geoip.dat", "Geositeurl": GEO_URL + "/geosite.dat",
+        "DirectSites": RU_RULES[0]["domain"] + ["geosite:private"],
+        "DirectIp": ["geoip:private", "geoip:ru"],
+        "ProxySites": [], "ProxyIp": [], "BlockSites": ["geosite:category-ads-all"],
+        "BlockIp": [], "DomainStrategy": "IPIfNonMatch", "FakeDNS": "false",
+    }
+    encoded = base64.b64encode(json.dumps(profile, separators=(",", ":")).encode()).decode()
+    maps = r"""map $http_user_agent $ax_detected {
+    default "";
+    ~*^Happ(?:/|\s|$) happ;
+    ~*^INCY(?:/|\s|$) incy;
+}
+map $arg_routing $ax_client {
+    default "";
+    "" $ax_detected;
+    off "";
+    happ happ;
+    incy incy;
+}
+map $ax_client $ax_routing {
+    default "";
+    happ "happ://routing/onadd/PROFILE";
+    incy "incy://routing/onadd/PROFILE";
+}
+""".replace("PROFILE", encoded)
+    title = '        add_header profile-title "base64:YXV0b1hSQVk=";\n'
+    if text.count(title) != 2:
+        fail("Не найдены оба обработчика подписок autoXRAY в Nginx.")
+    return (start + maps + end + text.replace(title, title + headers)).encode()
+
+
+def client_routing(mode):
+    old = NGINX.read_bytes()
+    new = client_routing_config(old, mode == "on")
+    if old == new:
+        return
+    meta = NGINX.stat()
+    attrs = (stat.S_IMODE(meta.st_mode), (meta.st_uid, meta.st_gid))
+    atomic_write(NGINX, new, *attrs)
+    try:
+        subprocess.run(["nginx", "-t"], check=True)
+        subprocess.run(["systemctl", "reload", "nginx"], check=True)
+    except Exception:
+        atomic_write(NGINX, old, *attrs)
+        subprocess.run(["systemctl", "reload", "nginx"], check=False)
+        raise
+
+
 def add_nginx_locations(content):
     text = content.decode("utf-8")
     if "location ~ ^/s/[A-Za-z0-9_-]+" in text:
@@ -464,6 +535,8 @@ def main():
     parser = argparse.ArgumentParser(description="Личные подписки и статус autoXRAY2")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("update-geo", help="обновить GeoIP и GeoSite")
+    routing = commands.add_parser("client-routing", help="профиль маршрутизации Happ и INCY")
+    routing.add_argument("mode", choices=["on", "off"])
     block = commands.add_parser("ru-block", help="блокировка российских сервисов на сервере")
     block.add_argument("mode", choices=["on", "off", "status"])
     setup = commands.add_parser("init", help="первичная настройка после установки autoXRAY2")
@@ -495,7 +568,9 @@ def main():
         if not STATE.exists():
             fail("Сначала выполните установку autoXRAY2.sh или команду autoxray-user init.")
         state = read_json(STATE)
-        if args.command == "add":
+        if args.command == "client-routing":
+            client_routing(args.mode)
+        elif args.command == "add":
             add(args, state)
         elif args.command == "remove":
             remove(args, state)
