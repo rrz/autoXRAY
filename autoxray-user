@@ -6,6 +6,7 @@ import base64
 import copy
 import fcntl
 import gzip
+import hashlib
 import html
 import json
 import os
@@ -180,6 +181,104 @@ def update_config(config, state, previous_state=None):
     return result
 
 
+def validate_config(config_data):
+    fd, candidate = tempfile.mkstemp(prefix=".autoxray-check-", suffix=".json", dir=CONFIG.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(config_data)
+        subprocess.run(["xray", "-test", "-config", candidate], check=True, stdout=subprocess.DEVNULL)
+    finally:
+        os.unlink(candidate)
+
+RU_RULES = [
+    {"ruleTag": "autoxray-ru-domains", "outboundTag": "block",
+     "domain": ["domain:ru", "domain:su", "domain:xn--p1ai", "geosite:category-ru",
+                "geosite:yandex", "geosite:vk", "domain:vk.com", "domain:userapi.com",
+                "domain:vk.company", "domain:vk-cdn.net", "domain:vkuservideo.net",
+                "domain:vkuservideo.com", "domain:mradx.net"]},
+    {"ruleTag": "autoxray-ru-ip", "outboundTag": "block", "ip": ["geoip:ru"]},
+]
+PRIVATE_RULE = {"ruleTag": "autoxray-private", "outboundTag": "block", "ip": ["geoip:private"]}
+
+
+def restart_xray():
+    subprocess.run(["systemctl", "restart", "xray"], check=True)
+    subprocess.run(["systemctl", "is-active", "--quiet", "xray"], check=True)
+
+
+GEO_DIR = Path("/usr/local/share/xray")
+GEO_URL = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download"
+
+
+def update_geo():
+    config = read_json(CONFIG)
+    inbounds(config)
+    if PRIVATE_RULE not in config.get("routing", {}).get("rules", []):
+        fail("Сначала настройте ru-block on или off.")
+
+    def download(name):
+        return subprocess.check_output(["curl", "-fsSL", "--retry", "2", "--max-time", "120",
+                                        f"{GEO_URL}/{name}"])
+
+    changes = {}
+    for name in ("geoip.dat", "geosite.dat"):
+        path = GEO_DIR / name
+        old = path.read_bytes()
+        checksum = download(name + ".sha256sum").decode().split()
+        if not checksum or not re.fullmatch("[a-f0-9]{64}", checksum[0]):
+            fail(f"Нет контрольной суммы {name}")
+        if hashlib.sha256(old).hexdigest() == checksum[0]:
+            continue
+        data = download(name)
+        if hashlib.sha256(data).hexdigest() != checksum[0]:
+            fail(f"Не совпала контрольная сумма {name}")
+        changes[path] = old, data
+    if not changes:
+        return
+    try:
+        for path, (_, data) in changes.items():
+            atomic_write(path, data, 0o644)
+        validate_config(json_bytes(config))
+        restart_xray()
+    except Exception:
+        for path, (old, _) in changes.items():
+            atomic_write(path, old, 0o644)
+        subprocess.run(["systemctl", "restart", "xray"], check=False)
+        raise
+
+
+def ru_block(mode):
+    old = CONFIG.read_bytes()
+    config = json.loads(old)
+    inbounds(config)
+    routing = config.setdefault("routing", {})
+    rules = routing.get("rules", [])
+    if mode == "status":
+        enabled = all(rule in rules for rule in RU_RULES)
+        print("Блокировка РФ: " + ("включена" if enabled else "выключена или правила изменены"))
+        return
+    if not any(o.get("tag") == "block" for o in config.get("outbounds", [])):
+        fail("В конфигурации отсутствует выход block.")
+    managed = {rule["ruleTag"] for rule in [PRIVATE_RULE, *RU_RULES]}
+    other = [r for r in rules if r.get("ruleTag") not in managed]
+    routing["domainStrategy"] = "IPIfNonMatch"
+    routing["rules"] = ([*RU_RULES] if mode == "on" else []) + [PRIVATE_RULE] + other
+    data = json_bytes(config)
+    if data != old:
+        meta = CONFIG.stat()
+        attrs = (stat.S_IMODE(meta.st_mode), (meta.st_uid, meta.st_gid))
+        validate_config(data)
+        atomic_write(CONFIG, data, *attrs)
+        try:
+            restart_xray()
+        except Exception:
+            atomic_write(CONFIG, old, *attrs)
+            subprocess.run(["systemctl", "restart", "xray"], check=False)
+            raise
+    print("Блокировка РФ: " + ("включена" if mode == "on" else "выключена"))
+
+
 def apply(state, *, write_users=(), delete_users=()):
     old_config = CONFIG.read_bytes()
     config_stat = CONFIG.stat()
@@ -189,14 +288,7 @@ def apply(state, *, write_users=(), delete_users=()):
     previous_state = json.loads(old_state) if old_state else None
     new_config = update_config(json.loads(old_config), state, previous_state)
     config_data = json_bytes(new_config)
-    fd, candidate = tempfile.mkstemp(prefix=".autoxray-check-", suffix=".json", dir=CONFIG.parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(config_data)
-        subprocess.run(["xray", "-test", "-config", candidate], check=True, stdout=subprocess.DEVNULL)
-    finally:
-        os.unlink(candidate)
+    validate_config(config_data)
 
     files = {}
     for user in write_users:
@@ -210,8 +302,7 @@ def apply(state, *, write_users=(), delete_users=()):
             atomic_write(path, data, 0o644)
         atomic_write(CONFIG, config_data, config_mode, config_owner)
         atomic_write(STATE, json_bytes(state), 0o600)
-        subprocess.run(["systemctl", "restart", "xray"], check=True)
-        subprocess.run(["systemctl", "is-active", "--quiet", "xray"], check=True)
+        restart_xray()
         for user in delete_users:
             for path in user_files(state, user):
                 path.unlink(missing_ok=True)
@@ -372,6 +463,9 @@ def status(state, name=None):
 def main():
     parser = argparse.ArgumentParser(description="Личные подписки и статус autoXRAY2")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("update-geo", help="обновить GeoIP и GeoSite")
+    block = commands.add_parser("ru-block", help="блокировка российских сервисов на сервере")
+    block.add_argument("mode", choices=["on", "off", "status"])
     setup = commands.add_parser("init", help="первичная настройка после установки autoXRAY2")
     setup.add_argument("--domain")
     setup.add_argument("--web-path")
@@ -389,6 +483,12 @@ def main():
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     with LOCK.open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.command == "update-geo":
+            update_geo()
+            return
+        if args.command == "ru-block":
+            ru_block(args.mode)
+            return
         if args.command == "init":
             init(args)
             return

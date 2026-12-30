@@ -18,6 +18,10 @@ sleep 1
 [[ "$ID" == "ubuntu" ]] && echo -e "${YEL}⚠️ Внимание: запуск на Ubuntu. Рекомендованная система: Debian 12/13.${NC}"
 
 DOMAIN=$1
+case "${AUTOXRAY_RU_BLOCK:-on}" in
+    on|off) ;;
+    *) echo "AUTOXRAY_RU_BLOCK должен быть on или off" >&2; exit 1 ;;
+esac
 
 if [ -z "$DOMAIN" ]; then
     echo -e "${RED}❌ Ошибка: домен не задан.${NC}"
@@ -99,7 +103,7 @@ esac
 KEYRING_PKG=$([ "$ID" = "ubuntu" ] && echo "ubuntu-keyring" || echo "debian-archive-keyring")
 
 echo -e "${YEL}Подготовка официального репозитория Nginx для $ID ($VERSION_CODENAME)...${NC}"
-apt-get update && apt-get install -y curl gnupg2 ca-certificates lsb-release $KEYRING_PKG jq dnsutils openssl wget tar socat cron gettext-base
+apt-get update && apt-get install -y curl gnupg2 ca-certificates lsb-release $KEYRING_PKG jq dnsutils openssl wget tar socat cron gettext-base python3
 
 # Добавление ключа и репозитория nginx.org
 curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
@@ -571,9 +575,21 @@ mkdir -p /var/log/xray || exit 1
 if id -u xray >/dev/null 2>&1; then
     chown xray:xray /var/log/xray || exit 1
 fi
-/usr/local/bin/xray run -test -config "$SCRIPT_DIR/config.json" || exit 1
-systemctl restart xray || exit 1
-echo -e "Перезапуск XRAY"
+# Команда для личных подписок и проверки последнего подключения.
+LOCAL_USER_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/autoxray-user"
+if [ -f "$LOCAL_USER_SCRIPT" ]; then
+    install -m 755 "$LOCAL_USER_SCRIPT" /usr/local/bin/autoxray-user || exit 1
+else
+    curl -fsSL https://raw.githubusercontent.com/rrz/autoXRAY/main/autoxray-user -o /usr/local/bin/autoxray-user || exit 1
+    chmod 755 /usr/local/bin/autoxray-user
+fi
+/usr/local/bin/autoxray-user ru-block "${AUTOXRAY_RU_BLOCK:-on}" || exit 1
+
+cat > /etc/cron.d/autoxray-geo <<'CRON'
+PATH=/usr/local/bin:/usr/bin:/bin
+27 4 * * 1 root /usr/local/bin/autoxray-user update-geo
+CRON
+chmod 644 /etc/cron.d/autoxray-geo
 
 # Формирование ссылок
 subPageLink="https://$DOMAIN/$path_subpage.json"
@@ -712,14 +728,6 @@ cat >> "$WEB_PATH/$path_subpage.html" <<EOF
 </body></html>
 EOF
 
-# Команда для личных подписок и проверки последнего подключения.
-LOCAL_USER_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/autoxray-user"
-if [ -f "$LOCAL_USER_SCRIPT" ]; then
-    install -m 755 "$LOCAL_USER_SCRIPT" /usr/local/bin/autoxray-user || exit 1
-else
-    curl -fsSL https://raw.githubusercontent.com/rrz/autoXRAY/main/autoxray-user -o /usr/local/bin/autoxray-user || exit 1
-    chmod 755 /usr/local/bin/autoxray-user
-fi
 /usr/local/bin/autoxray-user init --domain "$DOMAIN" --web-path "$WEB_PATH" \
     --path-xhttp "$path_xhttp" --fingerprint "$fpBro" --subscription-token "$path_subpage" || exit 1
 
